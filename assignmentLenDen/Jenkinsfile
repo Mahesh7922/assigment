@@ -1,0 +1,91 @@
+pipeline {
+    agent any
+
+    stages {
+        stage('Checkout') {
+            steps {
+                git 'https://github.com/mahesh-chauhan/assignmentLenDen.git'
+            }
+        }
+
+        stage('Infrastructure Security Scan') {
+            steps {
+                script {
+                    // Run Trivy to produce a JSON report (do not fail the pipeline here)
+                    sh "trivy config --format json -o trivy-report.json ./terraform || true"
+
+                    // Count misconfigurations using Python to avoid jq dependency
+                    def countStr = sh(script: "python3 -c \"import json,sys,os; p='trivy-report.json'; d=json.load(open(p)) if os.path.exists(p) else {'Results':[]}; print(len([m for r in d.get('Results',[]) for m in r.get('Misconfigurations',[])]))\"", returnStdout: true).trim()
+                    def count = 0
+                    try {
+                        count = Integer.parseInt(countStr)
+                    } catch (e) {
+                        count = 0
+                    }
+
+                    if (count == 0) {
+                        echo "✅ No misconfigurations found (0)."
+                    } else {
+                        echo "❌ Found ${count} misconfiguration(s). See trivy-report.json."
+                        // mark unstable so the build doesn't necessarily fail before remediation
+                        currentBuild.result = 'UNSTABLE'
+                    }
+                }
+            }
+        }
+
+        stage('AI Remediation') {
+            when {
+                expression { return true } // always attempt remediation for demo; adjust as-needed
+            }
+            steps {
+                script {
+                    def pyExists = sh(script: 'command -v python3', returnStatus: true) == 0
+                    if (!pyExists) {
+                        error "python3 not found in Jenkins image; ensure Python is installed in the Jenkins image."
+                    }
+
+                    // Run remediation script and capture its exit code
+                    def rc = sh(script: 'python3 tools/ai_remediate.py trivy-report.json', returnStatus: true)
+                    echo "ai_remediate.py exit code: ${rc}"
+
+                    if (rc == 0) {
+                        echo "No findings, nothing to remediate."
+                    } else if (rc == 1) {
+                        echo "Remediation applied. Re-running Trivy against fixed manifest..."
+                        sh "trivy config --format json -o trivy-report-fixed.json ./terraform || true"
+                        def fixedCountStr = sh(script: "python3 -c \"import json,sys,os; p='trivy-report-fixed.json'; d=json.load(open(p)) if os.path.exists(p) else {'Results':[]}; print(len([m for r in d.get('Results',[]) for m in r.get('Misconfigurations',[])]))\"", returnStdout: true).trim()
+                        def fixedCount = 0
+                        try {
+                            fixedCount = Integer.parseInt(fixedCountStr)
+                        } catch (e) {
+                            fixedCount = 1
+                        }
+
+                        if (fixedCount == 0) {
+                            echo "✅ Remediation successful — 0 findings after fix."
+                        } else {
+                            echo "❌ Remediation did not remove all findings (${fixedCount} remain)."
+                            error("Remediation failed to resolve all findings; see trivy-report-fixed.json")
+                        }
+                    } else if (rc == 2) {
+                        error("Remediation attempted but failed. Manual intervention required.")
+                    } else if (rc == 3) {
+                        error("Findings present but no auto-remediation rule matched. Manual review required.")
+                    } else {
+                        error("Unknown exit code from remediation script: ${rc}")
+                    }
+                }
+            }
+        }
+
+        stage('Terraform Plan') {
+            steps {
+                dir('terraform') {
+                    sh 'terraform init'
+                    sh 'terraform plan'
+                }
+            }
+        }
+    }
+}

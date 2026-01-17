@@ -1,0 +1,17 @@
+{
+  "Results": [
+    {
+      "Target": "terraform/main_vulnerable.tf",
+      "Type": "terraform",
+      "Misconfigurations": [
+        {
+          "ID": "AVD-TEST-0001",
+          "Message": "Security group allows ingress from 0.0.0.0/0 on port 22",
+          "Severity": "HIGH",
+          "Title": "Security Group with wide open SSH ingress",
+          "MessageId": "TESTMSG"
+        }
+      ]
+    }
+  ]
+}
